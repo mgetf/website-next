@@ -12,13 +12,14 @@ import { determineNextAction, shouldSwitchTurn } from '#lib/server/utils/mapBanL
 export { determineNextAction, shouldSwitchTurn };
 
 /**
- * Process a ban or pick action
+ * Process a ban or pick action. A ban with no arena is a skip: the turn is
+ * consumed but nothing is removed from the pool.
  */
 export async function processBanPickAction(
   matchMapBanId: number,
   teamId: number,
   playerSteamId: string,
-  arenaId: number,
+  arenaId: number | null | undefined,
   actionType: 'ban' | 'pick',
 ) {
   const matchMapBan = await prisma.matchMapBan.findUnique({
@@ -51,6 +52,11 @@ export async function processBanPickAction(
     badRequest(`Expected ${expectedAction} action, got ${actionType}`);
   }
 
+  const skipped = actionType === 'ban' && (arenaId == null || arenaId <= 0);
+  if (!skipped && (arenaId == null || arenaId <= 0)) {
+    badRequest('Choose a map to ban or pick');
+  }
+
   // Verify correct team's turn
   const expectedTeamId = matchMapBan.currentTurn === 0 ? match.homeTeamId : match.awayTeamId;
   if (expectedTeamId !== teamId) {
@@ -58,9 +64,11 @@ export async function processBanPickAction(
   }
 
   // Check if arena already banned or picked
-  const existingAction = matchMapBan.actions.find((a) => a.arenaId === arenaId);
-  if (existingAction) {
-    badRequest('Arena already banned or picked');
+  if (!skipped) {
+    const existingAction = matchMapBan.actions.find((a) => a.arenaId === arenaId);
+    if (existingAction) {
+      badRequest('Arena already banned or picked');
+    }
   }
 
   // Create action
@@ -69,7 +77,7 @@ export async function processBanPickAction(
       matchMapBanId,
       teamId,
       playerSteamId,
-      arenaId,
+      arenaId: skipped ? null : arenaId,
       actionType: actionType === 'ban' ? MapBanActionType.BAN : MapBanActionType.PICK,
       actionOrder: actionCount,
     },
@@ -79,7 +87,7 @@ export async function processBanPickAction(
   if (actionType === 'pick') {
     const pickCount =
       matchMapBan.actions.filter((a) => a.actionType === MapBanActionType.PICK).length + 1; // +1 for current action
-    await assignMapToGames(match.id, arenaId, pickCount, match.boGames || null);
+    await assignMapToGames(match.id, arenaId ?? 0, pickCount, match.boGames || null);
   }
 
   // Update match map ban

@@ -83,6 +83,8 @@
     actionType: 'ban' | 'pick';
   } | null>(null);
   let isConfirmingMapAction = $state(false);
+  let showSkipBanConfirm = $state(false);
+  let isSkippingBan = $state(false);
 
   function openMapActionConfirm(
     arena: { id: number; name: string; avatar: string | null },
@@ -1464,10 +1466,16 @@
                   {action.actionType}
                 </span>
                 <span class="font-medium">{action.team?.name || 'Unknown'}</span>
-                <span class="text-text-label"
-                  >{action.actionType === 'BAN' ? 'banned' : 'picked'}</span
-                >
-                <span class="font-semibold">{action.arena?.name || 'Unknown'}</span>
+                <span class="text-text-label">
+                  {action.actionType === 'BAN'
+                    ? action.arena
+                      ? `banned`
+                      : `skipped their ban`
+                    : 'picked'}
+                </span>
+                {#if action.arena}
+                  <span class="font-semibold">{action.arena.name}</span>
+                {/if}
               </div>
             {/each}
           </div>
@@ -1498,6 +1506,18 @@
       {#if isUserTurn}
         <div class="mb-6">
           <h3 class="font-semibold text-text-heading mb-3">Available Maps</h3>
+          {#if data.mapBanStatus.nextAction === 'ban'}
+            <div class="flex justify-end mb-3">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onclick={() => (showSkipBanConfirm = true)}
+              >
+                Skip ban
+              </Button>
+            </div>
+          {/if}
           <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
             {#each data.mapBanStatus.availableArenas as mapInPool}
               <button
@@ -1546,10 +1566,16 @@
                 {action.actionType}
               </span>
               <span class="font-medium">{action.team?.name || 'Unknown'}</span>
-              <span class="text-text-label"
-                >{action.actionType === 'BAN' ? 'banned' : 'picked'}</span
-              >
-              <span class="font-semibold">{action.arena?.name || 'Unknown'}</span>
+              <span class="text-text-label">
+                {action.actionType === 'BAN'
+                  ? action.arena
+                    ? `banned`
+                    : `skipped their ban`
+                  : 'picked'}
+              </span>
+              {#if action.arena}
+                <span class="font-semibold">{action.arena.name}</span>
+              {/if}
             </div>
           {/each}
         </div>
@@ -2226,6 +2252,43 @@
     </div>
   {/snippet}
 </ConfirmDialog>
+
+<ConfirmDialog
+  open={showSkipBanConfirm}
+  title="Skip your ban?"
+  description="You pass on banning a map this turn. The pool stays as-is and play moves to the next action. This cannot be undone."
+  variant="warning"
+  confirmLabel="Skip ban"
+  isLoading={isSkippingBan}
+  onConfirm={() => {
+    const skipForm = document.getElementById('skipBanForm') as HTMLFormElement | null;
+    skipForm?.requestSubmit();
+  }}
+  onCancel={() => (showSkipBanConfirm = false)}
+/>
+
+<form
+  id="skipBanForm"
+  method="POST"
+  action="?/mapAction"
+  class="hidden"
+  use:enhance={() => {
+    isSkippingBan = true;
+    return async ({ result, update }) => {
+      isSkippingBan = false;
+      showSkipBanConfirm = false;
+      if (result.type === 'success') {
+        toast.success('Ban skipped');
+      } else if (result.type === 'failure') {
+        const d = result.data as { error?: string } | undefined;
+        toast.error(d?.error || 'Failed to skip ban');
+      }
+      await update();
+    };
+  }}
+>
+  <input type="hidden" name="actionType" value="ban" />
+</form>
 
 <!-- Admin: Edit Scores Dialog -->
 <Dialog

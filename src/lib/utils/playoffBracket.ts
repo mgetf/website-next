@@ -176,16 +176,27 @@ function buildDoubleElim(seeds: PlayoffSeed[]): PlayoffSlotDraft[] {
     if (round % 2 === 0) losersCount /= 2;
   }
 
+  // Loser arrivals must alternate arms so teams do not rematch the same
+  // opponents in the losers bracket. A winners slot at position `position`
+  // drops into the mirrored slot of the target losers round.
+  const losersRoundCount = (round: number): number => {
+    const count = slots.filter((slot) => slot.section === 'LOSERS' && slot.round === round).length;
+    return Math.max(count, 1);
+  };
+
   for (let round = 1; round <= winnersRounds; round++) {
     const count = size / 2 ** round;
     for (let position = 1; position <= count; position++) {
       const source = slots.find((slot) => slot.key === slotKey('WINNERS', round, position));
       if (!source) continue;
       if (round === 1) {
-        source.loserNextKey = slotKey('LOSERS', 1, Math.ceil(position / 2));
+        const peer = losersRoundCount(round) + 1 - Math.ceil(position / 2);
+        source.loserNextKey = slotKey('LOSERS', 1, peer);
         source.loserNextSide = sideForPosition(position);
       } else {
-        source.loserNextKey = slotKey('LOSERS', 2 * (round - 1), position);
+        const losersRound = 2 * (round - 1);
+        const destinationCount = losersRoundCount(losersRound);
+        source.loserNextKey = slotKey('LOSERS', losersRound, destinationCount + 1 - position);
         source.loserNextSide = 2;
       }
     }

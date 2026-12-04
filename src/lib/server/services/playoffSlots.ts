@@ -550,25 +550,7 @@ export async function advancePlayoffFromMatch(
     });
   }
 
-  const refreshed = await tx.playoffSlot.findMany({
-    where: { seasonId: source.seasonId, divisionId: source.divisionId },
-    include: { match: { select: { winnerId: true, status: true } } },
-  });
-  const podium = planPlayoffPodium(
-    refreshed.map((row) => ({
-      id: row.id,
-      format: row.format === PlayoffFormat.DOUBLE_ELIM ? 'DOUBLE_ELIM' : 'SINGLE_ELIM',
-      section: row.section as AdvanceSection,
-      round: row.round,
-      position: row.position,
-      team1Id: row.team1Id,
-      team2Id: row.team2Id,
-      isBye: row.isBye,
-      winnerNextSlotId: row.winnerNextSlotId,
-      winnerId: row.match?.status === MatchStatus.PLAYED ? row.match.winnerId : null,
-    })),
-  );
-  await saveDivisionPlayoffPlacements(tx, source.seasonId, source.divisionId, podium);
+  const podium = await refreshDivisionPodium(tx, source.seasonId, source.divisionId);
 
   await enqueueOutbox(
     tx,
@@ -597,6 +579,41 @@ export async function advancePlayoffFromMatch(
   return created;
 }
 
+/**
+ * Work out 1st, 2nd and 3rd from the bracket as it stands and save them.
+ * `ignoreMatchId` counts that match as unplayed, for a result being taken back.
+ */
+export async function refreshDivisionPodium(
+  tx: Prisma.TransactionClient,
+  seasonId: number,
+  divisionId: number,
+  ignoreMatchId: number | null = null,
+) {
+  const refreshed = await tx.playoffSlot.findMany({
+    where: { seasonId, divisionId },
+    include: { match: { select: { id: true, winnerId: true, status: true } } },
+  });
+  const podium = planPlayoffPodium(
+    refreshed.map((row) => ({
+      id: row.id,
+      format: row.format === PlayoffFormat.DOUBLE_ELIM ? 'DOUBLE_ELIM' : 'SINGLE_ELIM',
+      section: row.section as AdvanceSection,
+      round: row.round,
+      position: row.position,
+      team1Id: row.team1Id,
+      team2Id: row.team2Id,
+      isBye: row.isBye,
+      winnerNextSlotId: row.winnerNextSlotId,
+      winnerId:
+        row.match?.status === MatchStatus.PLAYED && row.match.id !== ignoreMatchId
+          ? row.match.winnerId
+          : null,
+    })),
+  );
+  await saveDivisionPlayoffPlacements(tx, seasonId, divisionId, podium);
+  return podium;
+}
+
 export async function notifyNewPlayoffMatches(matches: AdvancedPlayoffMatch[]) {
   for (const match of matches) {
     await createNotificationForRoster(
@@ -608,7 +625,7 @@ export async function notifyNewPlayoffMatches(matches: AdvancedPlayoffMatch[]) {
   }
 }
 
-function toAdvanceSlot(row: {
+export function toAdvanceSlot(row: {
   id: number;
   section: BracketSection;
   round: number;
@@ -644,7 +661,7 @@ function arrowSide(side: number | null): 1 | 2 | null {
   throw new PlayoffAdvanceError('Playoff arrow has an invalid side');
 }
 
-async function insertPlayoffMatch(
+export async function insertPlayoffMatch(
   tx: Prisma.TransactionClient,
   input: {
     seasonId: number;
@@ -690,7 +707,7 @@ async function insertPlayoffMatch(
   return match;
 }
 
-type MatchCreatedInput = {
+export type MatchCreatedInput = {
   id: number;
   homeTeamId: number;
   awayTeamId: number;
@@ -706,7 +723,7 @@ async function teamNames(tx: Prisma.TransactionClient, teamIds: number[]) {
 }
 
 /** Outbox rows telling both rosters (and the playoffs channel) about new matches. */
-async function matchCreatedOutbox(
+export async function matchCreatedOutbox(
   tx: Prisma.TransactionClient,
   input: {
     matches: MatchCreatedInput[];

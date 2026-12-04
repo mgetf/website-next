@@ -22,6 +22,11 @@ import {
 import { FORMAT_1V1 } from '#lib/server/constants/formats.js';
 import { createNotificationForTeamOwners, createNotificationForAdmins } from './notifications';
 import { advancePlayoffFromMatch, notifyNewPlayoffMatches } from './playoffSlots';
+import {
+  notifyCancelledPlayoffMatches,
+  undoPlayoffAdvance,
+  type CancelledPlayoffMatch,
+} from './playoffRepair';
 
 export { calculateMatchWinner, canUserManageMatch, validateScoreSubmission };
 export type { GameResult };
@@ -187,6 +192,7 @@ type AppliedScores = {
   homeTeamId: number;
   awayTeamId: number;
   createdMatches: Awaited<ReturnType<typeof advancePlayoffFromMatch>>;
+  cancelledMatches: CancelledPlayoffMatch[];
 };
 
 /**
@@ -262,6 +268,9 @@ async function applyScoresInTx(
     data: { rescheduleStatus: 3 }, // Canceled
   });
 
+  // An unplayed match has sent nobody forward, but a reset may have left its
+  // teams behind in later slots. Clearing them first lets this result advance.
+  const cancelledMatches = await undoPlayoffAdvance(tx, matchId);
   const createdMatches = await advancePlayoffFromMatch(tx, matchId, options);
 
   return {
@@ -271,6 +280,7 @@ async function applyScoresInTx(
     homeTeamId: match.homeTeamId,
     awayTeamId: match.awayTeamId,
     createdMatches,
+    cancelledMatches,
   };
 }
 
@@ -390,6 +400,7 @@ async function afterScoresApplied(
   actor: string | null,
   prefix: string,
 ) {
+  await notifyCancelledPlayoffMatches(result.cancelledMatches, matchId);
   await notifyNewPlayoffMatches(result.createdMatches);
 
   const actorTeam = actor

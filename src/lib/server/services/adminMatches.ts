@@ -6,7 +6,7 @@
 import { prisma } from '#lib/server/db.js';
 import type { Team } from '#prisma/client.js';
 import { MatchStatus, ForfeitType, TeamStatus } from '#prisma/client.js';
-import { notFound, badRequest, conflict } from '#lib/server/utils/errors.js';
+import { notFound, badRequest } from '#lib/server/utils/errors.js';
 import {
   calculateWinLossRatio,
   calculatePointsPerGame,
@@ -15,6 +15,11 @@ import {
 import { calculateMatchWinner } from '#lib/server/utils/matchScoring.js';
 import { createNotificationForRoster } from './notifications';
 import { advancePlayoffFromMatch, notifyNewPlayoffMatches } from './playoffSlots';
+import {
+  notifyCancelledPlayoffMatches,
+  undoPlayoffAdvance,
+  type CancelledPlayoffMatch,
+} from './playoffRepair';
 import { formatPlayoffRound } from '#lib/utils/playoffs.js';
 import { countPairMeetings } from '#lib/utils/singleMatch.js';
 import {
@@ -738,7 +743,7 @@ export async function updateMatchStatus(matchId: number, status: MatchStatus) {
  * slot are refused, since the downstream match would be left with stale teams.
  */
 export async function resetMatchToUnplayed(matchId: number) {
-  return await prisma.$transaction(async (tx) => {
+  const { updated, cancelled } = await prisma.$transaction(async (tx) => {
     const match = await tx.match.findUnique({
       where: { id: matchId },
       include: { games: true, playoffSlot: true },
@@ -751,23 +756,8 @@ export async function resetMatchToUnplayed(matchId: number) {
       badRequest('Match is already unplayed');
     }
 
-    if (match.playoffSlot) {
-      const source = match.playoffSlot;
-      const nextSlotIds = [source.winnerNextSlotId, source.loserNextSlotId].filter(
-        (id): id is number => id != null,
-      );
-      if (nextSlotIds.length > 0) {
-        const advanced = await tx.playoffSlot.findFirst({
-          where: { id: { in: nextSlotIds }, matchId: { not: null } },
-          select: { id: true },
-        });
-        if (advanced) {
-          conflict(
-            'This playoff result has already advanced to a later bracket match. Reset that match first.',
-          );
-        }
-      }
-    }
+    // Take back what this result sent forward in its bracket (no-op elsewhere).
+    const cancelled = await undoPlayoffAdvance(tx, matchId);
 
     if (match.winnerId) {
       const homeWins = match.games.filter(
@@ -811,7 +801,7 @@ export async function resetMatchToUnplayed(matchId: number) {
       data: { homeTeamScore: null, awayTeamScore: null },
     });
 
-    return await tx.match.update({
+    const updated = await tx.match.update({
       where: { id: matchId },
       data: {
         status: MatchStatus.UNPLAYED,
@@ -828,7 +818,11 @@ export async function resetMatchToUnplayed(matchId: number) {
         forfeitReason: null,
       },
     });
+    return { updated, cancelled };
   });
+
+  await notifyCancelledPlayoffMatches(cancelled, matchId);
+  return updated;
 }
 
 /**
@@ -888,7 +882,7 @@ export async function adminUpdateScores(
   gameResults: GameResult[],
   options: { resolveDispute?: boolean; boSeries?: number } = {},
 ) {
-  const { updated, createdMatches } = await prisma.$transaction(async (tx) => {
+  const { updated, createdMatches, cancelled } = await prisma.$transaction(async (tx) => {
     const match = await tx.match.findUnique({
       where: { id: matchId },
       include: {
@@ -1070,6 +1064,14 @@ export async function adminUpdateScores(
         ? MatchStatus.DISPUTE
         : MatchStatus.PLAYED;
 
+    // A changed winner (or a result held back by a dispute) takes back what the
+    // old result sent forward before the new one advances.
+    const keepsAdvance =
+      winnerId != null && winnerId === match.winnerId && nextStatus === MatchStatus.PLAYED;
+    const cancelled: CancelledPlayoffMatch[] = keepsAdvance
+      ? []
+      : await undoPlayoffAdvance(tx, matchId);
+
     const updated = await tx.match.update({
       where: { id: matchId },
       data: {
@@ -1082,9 +1084,10 @@ export async function adminUpdateScores(
     });
     const createdMatches =
       nextStatus === MatchStatus.PLAYED ? await advancePlayoffFromMatch(tx, matchId) : [];
-    return { updated, createdMatches };
+    return { updated, createdMatches, cancelled };
   });
 
+  await notifyCancelledPlayoffMatches(cancelled, matchId);
   await notifyNewPlayoffMatches(createdMatches);
   return updated;
 }
@@ -1099,7 +1102,7 @@ export async function adminUpdateScores(
 export async function revokeGameScores(matchId: number, gameNums: number[]) {
   if (gameNums.length === 0) badRequest('No games selected');
 
-  const { updated, createdMatches } = await prisma.$transaction(async (tx) => {
+  const { updated, createdMatches, cancelled } = await prisma.$transaction(async (tx) => {
     const match = await tx.match.findUnique({
       where: { id: matchId },
       include: { games: { orderBy: { gameNum: 'asc' } }, playoffSlot: true },
@@ -1117,26 +1120,6 @@ export async function revokeGameScores(matchId: number, gameNums: number[]) {
     if (targets.length !== gameNums.length) badRequest('Unknown game number');
     if (targets.every((g) => g.homeTeamScore == null && g.awayTeamScore == null)) {
       badRequest('Selected games have no scores');
-    }
-
-    // Same guard as match reset: a changed winner must not corrupt an
-    // already-advanced playoff bracket.
-    if (match.playoffSlot) {
-      const source = match.playoffSlot;
-      const nextSlotIds = [source.winnerNextSlotId, source.loserNextSlotId].filter(
-        (id): id is number => id != null,
-      );
-      if (nextSlotIds.length > 0) {
-        const advanced = await tx.playoffSlot.findFirst({
-          where: { id: { in: nextSlotIds }, matchId: { not: null } },
-          select: { id: true },
-        });
-        if (advanced) {
-          conflict(
-            'This playoff result has already advanced to a later bracket match. Reset that match first.',
-          );
-        }
-      }
     }
 
     if (match.winnerId) {
@@ -1220,6 +1203,13 @@ export async function revokeGameScores(matchId: number, gameNums: number[]) {
       },
     });
 
+    // Same winner: the bracket already holds the right teams. Otherwise take
+    // back what the old result sent forward before the new one advances.
+    const cancelled: CancelledPlayoffMatch[] =
+      calc.winnerId != null && calc.winnerId === match.winnerId
+        ? []
+        : await undoPlayoffAdvance(tx, matchId);
+
     const hasResult = calc.winnerId != null;
     const updated = await tx.match.update({
       where: { id: matchId },
@@ -1232,9 +1222,10 @@ export async function revokeGameScores(matchId: number, gameNums: number[]) {
     });
     const createdMatches =
       hasResult && calc.winnerId ? await advancePlayoffFromMatch(tx, matchId) : [];
-    return { updated, createdMatches };
+    return { updated, createdMatches, cancelled };
   });
 
+  await notifyCancelledPlayoffMatches(cancelled, matchId);
   await notifyNewPlayoffMatches(createdMatches);
   return updated;
 }
@@ -1380,10 +1371,20 @@ export async function adminDeleteMatch(matchId: number) {
       id: true,
       status: true,
       games: { select: { id: true, homeTeamScore: true, awayTeamScore: true } },
+      playoffSlot: { select: { id: true } },
     },
   });
 
   if (!match) notFound('Match not found');
+
+  // Deleting a bracket match leaves its teams in the slot with no match, and
+  // the result that sent them there still stands. Correcting or resetting that
+  // earlier match cancels this one properly.
+  if (match.playoffSlot) {
+    badRequest(
+      'This match is part of a playoff bracket and cannot be deleted. Correct or reset the earlier match that sent these teams here, or use Bracket health to repair the bracket.',
+    );
+  }
 
   if (match.status !== MatchStatus.UNPLAYED) {
     badRequest('Only unplayed matches can be deleted');

@@ -1,12 +1,25 @@
 <script lang="ts">
   import { enhance } from '$app/forms';
-  import type { PageData } from './$types';
+  import type { ActionData, PageData } from './$types';
   import Button from '#lib/components/ui/Button.svelte';
   import Card from '#lib/components/ui/Card.svelte';
   import FormSelect from '#lib/components/ui/form/FormSelect.svelte';
   import CircleCheck from '~icons/lucide/circle-check';
+  import { toast } from '#lib/state/toast.svelte.js';
 
-  let { data }: { data: PageData } = $props();
+  let { data, form }: { data: PageData; form: ActionData } = $props();
+
+  let lastFormResult: ActionData = null;
+  $effect(() => {
+    if (form && form !== lastFormResult) {
+      lastFormResult = form;
+      if (form.success && form.message) {
+        toast.success(form.message);
+      } else if (form && 'error' in form && form.error) {
+        toast.error(form.error);
+      }
+    }
+  });
 
   let isSubmitting = $state(false);
 

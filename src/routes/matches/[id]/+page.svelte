@@ -1423,6 +1423,62 @@
     </Card>
   {/if}
 
+  <!-- What changing this playoff result would undo (staff only) -->
+  {#if data.playoffUndo && (!isUnplayed || data.playoffUndo.cancels.length > 0 || data.playoffUndo.blocked.length > 0)}
+    {@const undo = data.playoffUndo}
+    <Card class="shadow-md mb-6">
+      <h2 class="text-lg font-bold text-text-heading mb-3">Bracket effects</h2>
+      {#if undo.blocked.length > 0}
+        <p class="text-sm text-danger-ink">
+          This result cannot change yet. These later matches already have results that depend on it;
+          correct or reset them first, latest round first:
+        </p>
+        <ul class="mt-2 space-y-1 text-sm">
+          {#each undo.blocked as blocked}
+            <li>
+              <a href="/matches/{blocked.id}" class="text-primary-ink hover:underline"
+                >#{blocked.id}</a
+              >
+              <span class="text-text-label">{blocked.round}</span>
+            </li>
+          {/each}
+        </ul>
+      {:else if undo.cancels.length > 0}
+        <p class="text-sm text-text-body">
+          {#if isUnplayed}
+            Teams from this match are waiting in later bracket slots although it has no result.
+            Entering a result clears them first and cancels these unplayed matches:
+          {:else}
+            Changing the winner, resetting, or recording a forfeit for the other side moves the
+            teams back out of later slots and cancels these unplayed matches. Both rosters are
+            notified.
+          {/if}
+        </p>
+        <ul class="mt-2 space-y-1 text-sm">
+          {#each undo.cancels as cancel}
+            <li>
+              <a href="/matches/{cancel.id}" class="text-primary-ink hover:underline"
+                >#{cancel.id}</a
+              >
+              <span class="text-text-label">{cancel.round}:</span>
+              <span class="text-text-heading">{cancel.home} vs {cancel.away}</span>
+            </li>
+          {/each}
+        </ul>
+      {:else}
+        <p class="text-sm text-text-muted">
+          No later bracket match depends on this result yet, so it can be corrected freely.
+        </p>
+      {/if}
+      <p class="mt-3 text-xs text-text-muted">
+        Something already looks wrong? <a
+          href="/admin/brackets"
+          class="text-primary-ink hover:underline">Check bracket health</a
+        >.
+      </p>
+    </Card>
+  {/if}
+
   <!-- Admin map pool banner (staff only) -->
   {#if data.permissions.isAdmin}
     {@const bannerStatus = data.mapBanStatus}

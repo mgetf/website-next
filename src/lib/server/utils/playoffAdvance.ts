@@ -49,24 +49,28 @@ export class PlayoffAdvanceError extends Error {
   }
 }
 
-type WorkingSlot = AdvanceSlot & { clearLoserArrow: boolean };
+export type WorkingSlot = AdvanceSlot & { clearLoserArrow: boolean };
 
-export function planPlayoffAdvance(
-  slots: AdvanceSlot[],
-  completedSlotId: number,
-  winnerId: number,
-): PlayoffAdvancePlan {
+/**
+ * Working copy of one division's slots plus the moves made on it. `place`
+ * puts a team on a side and lets it settle: a full slot gets a match, a slot
+ * whose empty side can never be filled becomes a bye and sends its team on.
+ * Advancing, undoing and repairing a bracket all move teams through this, so
+ * they follow the same rules.
+ */
+export type AdvancePlanner = {
+  state: Map<number, WorkingSlot>;
+  place: (slotId: number, side: 1 | 2, teamId: number) => void;
+  settle: (slot: WorkingSlot) => void;
+  remember: (slot: WorkingSlot) => void;
+  updates: () => PlayoffSlotUpdate[];
+  matches: () => PlayoffMatchToCreate[];
+};
+
+export function createAdvancePlanner(slots: AdvanceSlot[]): AdvancePlanner {
   const state = new Map<number, WorkingSlot>(
     slots.map((slot) => [slot.id, { ...slot, clearLoserArrow: false }]),
   );
-  const completed = state.get(completedSlotId);
-  if (!completed) throw new PlayoffAdvanceError('Playoff slot not found for this match');
-
-  const loserId = otherTeam(completed, winnerId);
-  if (loserId == null) {
-    throw new PlayoffAdvanceError('The winner is not one of the teams in this playoff slot');
-  }
-
   const updates = new Map<number, PlayoffSlotUpdate>();
   const matches: PlayoffMatchToCreate[] = [];
   const advancing = new Set<number>();
@@ -131,6 +135,31 @@ export function planPlayoffAdvance(
     settle(slot);
   }
 
+  return {
+    state,
+    place,
+    settle,
+    remember,
+    updates: () => [...updates.values()],
+    matches: () => [...matches],
+  };
+}
+
+export function planPlayoffAdvance(
+  slots: AdvanceSlot[],
+  completedSlotId: number,
+  winnerId: number,
+): PlayoffAdvancePlan {
+  const planner = createAdvancePlanner(slots);
+  const { state, place } = planner;
+  const completed = state.get(completedSlotId);
+  if (!completed) throw new PlayoffAdvanceError('Playoff slot not found for this match');
+
+  const loserId = otherTeam(completed, winnerId);
+  if (loserId == null) {
+    throw new PlayoffAdvanceError('The winner is not one of the teams in this playoff slot');
+  }
+
   if (completed.winnerNextSlotId && completed.winnerNextSide) {
     place(completed.winnerNextSlotId, completed.winnerNextSide, winnerId);
   }
@@ -150,8 +179,8 @@ export function planPlayoffAdvance(
     completed.team2Id != null;
 
   return {
-    updates: [...updates.values()],
-    matches,
+    updates: planner.updates(),
+    matches: planner.matches(),
     reset:
       losersChampionWon && !resetAlreadyExists
         ? { team1Id: completed.team1Id as number, team2Id: completed.team2Id as number }

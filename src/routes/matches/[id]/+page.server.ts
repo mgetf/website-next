@@ -84,7 +84,10 @@ const respondRescheduleSchema = z.object({
 });
 
 const mapActionSchema = z.object({
-  arenaId: z.coerce.number().int().positive('Invalid arena ID'),
+  arenaId: z.preprocess(
+    (v) => (v === '' || v == null ? undefined : v),
+    z.coerce.number().int().positive().optional(),
+  ),
   actionType: z.enum(['ban', 'pick'], {
     error: 'Invalid action type',
   }),
@@ -266,7 +269,7 @@ export const load: PageServerLoad = async ({ params, locals, url }) => {
   }
 
   const [arenas, matchCreatedMessageContent] = await Promise.all([
-    permissions.isAdmin ? getArenas() : Promise.resolve([]),
+    permissions.canManage ? getArenas() : Promise.resolve([]),
     getContent(CONTENT_KEYS.MATCH_CREATED_MESSAGE),
   ]);
 
@@ -851,7 +854,8 @@ export const actions: Actions = {
         actionType,
       );
 
-      const actionLabel = actionType === 'ban' ? 'banned' : 'picked';
+      const actionLabel =
+        actionType === 'ban' ? (arenaId ? 'banned a map' : 'skipped their ban') : 'picked a map';
       await createNotificationForMatch(matchId, `Map ${actionLabel}`, locals.user.steamId);
 
       await logAudit({

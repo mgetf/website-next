@@ -138,7 +138,7 @@ describe('buildPlayoffBracket', () => {
   it('drops a losers slot that only byes would have fed, and plays the bye winners now', () => {
     const slots = buildPlayoffBracket('DOUBLE_ELIM', seeds(5));
     assertWired(slots);
-    expect(slots.some((candidate) => candidate.key === 'LOSERS-1-2')).toBe(false);
+    expect(slots.some((candidate) => candidate.key === 'LOSERS-1-1')).toBe(false);
     expect(slot(slots, 'WINNERS-2-2')).toMatchObject({
       team1Id: 2,
       team2Id: 3,
@@ -146,6 +146,27 @@ describe('buildPlayoffBracket', () => {
     });
     expect(slot(slots, 'WINNERS-1-1').loserNextKey).toBeNull();
     expect(slot(slots, 'GRAND_FINAL-1-1').winnerNextKey).toBeNull();
+  });
+
+  it('alternates loser arms so first-round losers cannot rematch their own winners', () => {
+    const slots = buildPlayoffBracket('DOUBLE_ELIM', seeds(8));
+    assertWired(slots);
+    // Round-1 losers for the top two matches enter the lower (second) arm,
+    // and the bottom two matches enter the upper arm.
+    expect(slot(slots, 'LOSERS-1-1').key).toBe('LOSERS-1-1');
+    const losersOne = [...slots].filter((slot) => slot.loserNextKey === 'LOSERS-1-1');
+    expect(losersOne.map((slot) => slot.key).sort()).toEqual(['WINNERS-1-3', 'WINNERS-1-4']);
+    const losersTwo = [...slots].filter((slot) => slot.loserNextKey === 'LOSERS-1-2');
+    expect(losersTwo.map((slot) => slot.key).sort()).toEqual(['WINNERS-1-1', 'WINNERS-1-2']);
+    // Winners-round-2 losers drop to the mirrored losers-round arm too.
+    expect(slot(slots, 'WINNERS-2-1').loserNextKey).toBe('LOSERS-2-2');
+    expect(slot(slots, 'WINNERS-2-2').loserNextKey).toBe('LOSERS-2-1');
+    // A team cannot enter the same losers slot as the match it just won.
+    for (const slot of slots) {
+      if (slot.loserNextKey) {
+        expect(slot.loserNextKey).not.toBe(slot.winnerNextKey);
+      }
+    }
   });
 });
 

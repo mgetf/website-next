@@ -8,6 +8,7 @@ import { requireAdmin } from '#lib/server/auth/permissions.js';
 import { getDisputedMatches, resolveDispute } from '#lib/server/services/disputes.js';
 import { MatchStatus } from '#prisma/client.js';
 import { fail } from '@sveltejs/kit';
+import { getErrorMessage } from '#lib/server/utils/errors.js';
 import { z } from 'zod';
 import { validateForm, validationError } from '#lib/server/utils/forms.js';
 import { logAudit, AuditCategory, AuditAction } from '#lib/server/services/auditLog.js';
@@ -54,7 +55,7 @@ export const actions: Actions = {
       return { success: true, message: 'Dispute resolved successfully' };
     } catch (error) {
       console.error('Error resolving dispute:', error);
-      return fail(500, { error: 'Failed to resolve dispute' });
+      return fail(500, { error: getErrorMessage(error, 'Failed to resolve dispute') });
     }
   },
 };

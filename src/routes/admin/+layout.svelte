@@ -16,6 +16,7 @@
   import Video from '~icons/lucide/video';
   import Map from '~icons/lucide/map';
   import Gavel from '~icons/lucide/gavel';
+  import Network from '~icons/lucide/network';
   import User from '~icons/lucide/user';
   import Flag from '~icons/lucide/flag';
   import Search from '~icons/lucide/search';
@@ -49,6 +50,7 @@
       | '/admin/placement'
       | '/admin/matches'
       | '/admin/disputes'
+      | '/admin/brackets'
       | '/admin/demos'
       | '/admin/tournaments'
       | '/admin/teams'
@@ -85,6 +87,7 @@
         { name: 'Placement', path: '/admin/placement', icon: Columns3, adminOnly: false },
         { name: 'Matches', path: '/admin/matches', icon: Swords, adminOnly: false },
         { name: 'Disputes', path: '/admin/disputes', icon: Gavel, adminOnly: false },
+        { name: 'Bracket health', path: '/admin/brackets', icon: Network, adminOnly: false },
         { name: 'Demos', path: '/admin/demos', icon: Video, adminOnly: false },
         { name: 'Tournaments', path: '/admin/tournaments', icon: Medal, adminOnly: true },
       ],

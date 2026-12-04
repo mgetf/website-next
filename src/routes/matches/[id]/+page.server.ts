@@ -57,6 +57,7 @@ import { getContent, getDefaultContent, CONTENT_KEYS } from '#lib/server/service
 import { buildPageSeo } from '#lib/utils/seo.js';
 import { formatPlayoffRound } from '#lib/utils/playoffs.js';
 import { getPlayoffMatchLabel } from '#lib/server/services/playoffSlots.js';
+import { previewPlayoffUndo } from '#lib/server/services/playoffRepair.js';
 import { writeFile, mkdir } from 'fs/promises';
 import { join } from 'path';
 import { tmpdir } from 'os';
@@ -298,9 +299,13 @@ export const load: PageServerLoad = async ({ params, locals, url }) => {
     .join(' · ');
 
   const pendingScore = await loadPendingScore(match, permissions);
+  // Staff see which later bracket matches a change to this result would cancel.
+  const playoffUndo =
+    permissions.isAdmin && playoffLabel ? await previewPlayoffUndo(matchId) : null;
 
   return {
     pendingScore,
+    playoffUndo,
     seo: buildPageSeo(url.origin, {
       title: `${homeName} vs ${awayName} | MGE.tf`,
       description: matchSeoDescription || `${homeName} vs ${awayName} on MGE.tf`,

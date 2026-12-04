@@ -21,12 +21,17 @@
 
 import { prisma } from '#lib/server/db.js';
 import { ForfeitType, MatchStatus } from '#prisma/client.js';
-import { badRequest, conflict, notFound } from '#lib/server/utils/errors.js';
+import { badRequest, notFound } from '#lib/server/utils/errors.js';
 import { logAudit, AuditAction, AuditCategory } from '#lib/server/services/auditLog.js';
 import {
   advancePlayoffFromMatch,
   notifyNewPlayoffMatches,
 } from '#lib/server/services/playoffSlots.js';
+import {
+  notifyCancelledPlayoffMatches,
+  undoPlayoffAdvance,
+  type CancelledPlayoffMatch,
+} from '#lib/server/services/playoffRepair.js';
 
 export const FORFEIT_SCORELINE = { winnerScore: 20, loserScore: 0 } as const;
 
@@ -92,36 +97,24 @@ export async function findUnaccountedSweeps(limit = 200) {
 /**
  * Reverse a PLAYED result's standings effects (W/L, games, points) and clear
  * game scores — the same accounting resetMatchToUnplayed performs, minus the
- * status flip (callers set their own outcome). Refuses when the result already
- * advanced a playoff bracket, for the same reason.
+ * status flip (callers set their own outcome). In a playoff bracket it also
+ * takes back what the result sent forward, unless `nextWinnerId` says the same
+ * team keeps the win. Returns the later bracket matches it cancelled; pass them
+ * to notifyCancelledPlayoffMatches after the transaction commits.
  */
 export async function reversePlayedResult(
   tx: Parameters<Parameters<typeof prisma.$transaction>[0]>[0],
   match: { id: number; homeTeamId: number; awayTeamId: number; winnerId: number | null },
-) {
+  options: { nextWinnerId?: number | null } = {},
+): Promise<CancelledPlayoffMatch[]> {
   const full = await tx.match.findUnique({
     where: { id: match.id },
-    include: { games: true, playoffSlot: true },
+    include: { games: true },
   });
   if (!full) notFound('Match not found');
 
-  if (full.playoffSlot) {
-    const source = full.playoffSlot;
-    const nextSlotIds = [source.winnerNextSlotId, source.loserNextSlotId].filter(
-      (id): id is number => id != null,
-    );
-    if (nextSlotIds.length > 0) {
-      const advanced = await tx.playoffSlot.findFirst({
-        where: { id: { in: nextSlotIds }, matchId: { not: null } },
-        select: { id: true },
-      });
-      if (advanced) {
-        conflict(
-          'This playoff result has already advanced to a later bracket match. Reset that match first.',
-        );
-      }
-    }
-  }
+  const keepsAdvance = options.nextWinnerId != null && options.nextWinnerId === full.winnerId;
+  const cancelled = keepsAdvance ? [] : await undoPlayoffAdvance(tx, full.id);
 
   if (full.winnerId) {
     const homeWins = full.games.filter(
@@ -164,6 +157,7 @@ export async function reversePlayedResult(
     where: { matchId: full.id },
     data: { homeTeamScore: null, awayTeamScore: null },
   });
+  return cancelled;
 }
 
 /**
@@ -177,22 +171,27 @@ export async function approveSingleForfeit(
   opts: ForfeitOptions,
 ) {
   let previousStatus = 'UNKNOWN';
+  let cancelled: CancelledPlayoffMatch[] = [];
   const result = await prisma.$transaction(async (tx) => {
     const match = await tx.match.findUnique({ where: { id: matchId } });
     if (!match) notFound('Match not found');
     if (match.forfeitType !== ForfeitType.NONE) {
       badRequest('Match already has a forfeit recorded');
     }
-    previousStatus = match.status;
-    if (match.status === MatchStatus.PLAYED) {
-      // Reclassifying an old result: reverse its standings effects first so the
-      // forfeit W/L replaces (not stacks on) the previous outcome.
-      await reversePlayedResult(tx, match);
-    } else if (match.status !== MatchStatus.UNPLAYED && match.status !== MatchStatus.DISPUTE) {
-      badRequest('Only unplayed, disputed, or played matches can be marked as forfeit');
-    }
     if (winnerTeamId !== match.homeTeamId && winnerTeamId !== match.awayTeamId) {
       badRequest('Forfeit winner must be one of the match teams');
+    }
+    previousStatus = match.status;
+    if (match.status === MatchStatus.PLAYED || match.status === MatchStatus.DISPUTE) {
+      // Reclassifying an old result: reverse its standings effects first so the
+      // forfeit W/L replaces (not stacks on) the previous outcome. A disputed
+      // result still carries those effects, so it is reversed the same way.
+      cancelled = await reversePlayedResult(tx, match, { nextWinnerId: winnerTeamId });
+    } else if (match.status === MatchStatus.UNPLAYED) {
+      // Clears teams a reset result may have left in later slots.
+      cancelled = await undoPlayoffAdvance(tx, matchId);
+    } else {
+      badRequest('Only unplayed, disputed, or played matches can be marked as forfeit');
     }
 
     const loserTeamId = winnerTeamId === match.homeTeamId ? match.awayTeamId : match.homeTeamId;
@@ -233,6 +232,7 @@ export async function approveSingleForfeit(
   const createdMatches = await prisma.$transaction(async (tx) =>
     advancePlayoffFromMatch(tx, matchId),
   );
+  await notifyCancelledPlayoffMatches(cancelled, matchId);
   await notifyNewPlayoffMatches(createdMatches);
 
   logAudit({
@@ -261,6 +261,7 @@ export async function approveSingleForfeit(
  */
 export async function voidMutualForfeit(matchId: number, opts: ForfeitOptions) {
   let previousStatus = 'UNKNOWN';
+  let cancelled: CancelledPlayoffMatch[] = [];
   const result = await prisma.$transaction(async (tx) => {
     const match = await tx.match.findUnique({ where: { id: matchId } });
     if (!match) notFound('Match not found');
@@ -268,9 +269,11 @@ export async function voidMutualForfeit(matchId: number, opts: ForfeitOptions) {
       badRequest('Match already has a forfeit recorded');
     }
     previousStatus = match.status;
-    if (match.status === MatchStatus.PLAYED) {
-      await reversePlayedResult(tx, match);
-    } else if (match.status !== MatchStatus.UNPLAYED && match.status !== MatchStatus.DISPUTE) {
+    if (match.status === MatchStatus.PLAYED || match.status === MatchStatus.DISPUTE) {
+      cancelled = await reversePlayedResult(tx, match, { nextWinnerId: null });
+    } else if (match.status === MatchStatus.UNPLAYED) {
+      cancelled = await undoPlayoffAdvance(tx, matchId);
+    } else {
       badRequest('Only unplayed, disputed, or played matches can be voided');
     }
 
@@ -292,6 +295,8 @@ export async function voidMutualForfeit(matchId: number, opts: ForfeitOptions) {
       },
     });
   });
+
+  await notifyCancelledPlayoffMatches(cancelled, matchId);
 
   logAudit({
     actorId: opts.approvedBy,

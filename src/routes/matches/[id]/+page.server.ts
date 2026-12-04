@@ -269,7 +269,7 @@ export const load: PageServerLoad = async ({ params, locals, url }) => {
   }
 
   const [arenas, matchCreatedMessageContent] = await Promise.all([
-    permissions.isAdmin ? getArenas() : Promise.resolve([]),
+    permissions.canManage ? getArenas() : Promise.resolve([]),
     getContent(CONTENT_KEYS.MATCH_CREATED_MESSAGE),
   ]);
 

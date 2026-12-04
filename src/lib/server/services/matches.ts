@@ -8,6 +8,7 @@ import type { Match, Game, Team, Prisma } from '#prisma/client.js';
 import { MatchStatus, ScoreSubmissionStatus } from '#prisma/client.js';
 import { notFound, badRequest, forbidden } from '#lib/server/utils/errors.js';
 import { UserRole } from '#lib/types/user.js';
+import { arenaGameRange } from '#lib/utils/arenaSlots.js';
 import { formatPlayoffSlotLabel, type PlayoffSlotSection } from '#lib/utils/playoffs.js';
 import { discordRecipients, enqueueOutbox, regionChannels, siteUrl } from './outbox';
 import { scoreDisputedItems, scoreSubmittedItems } from '#lib/server/utils/playoffEvents.js';
@@ -222,9 +223,16 @@ async function applyScoresInTx(
       data: {
         homeTeamScore: r.homeScore,
         awayTeamScore: r.awayScore,
-        arenaId: r.arenaId || null,
       },
     });
+    // A result without a map leaves the existing assignment alone.
+    if (r.arenaId) {
+      const { first, last } = arenaGameRange(r.gameNum, match.boGames);
+      await tx.game.updateMany({
+        where: { matchId, gameNum: { gte: first, lte: last } },
+        data: { arenaId: r.arenaId },
+      });
+    }
   }
 
   await tx.team.update({

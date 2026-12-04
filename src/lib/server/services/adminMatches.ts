@@ -21,6 +21,7 @@ import {
   type CancelledPlayoffMatch,
 } from './playoffRepair';
 import { formatPlayoffRound } from '#lib/utils/playoffs.js';
+import { hasSplitArena } from '#lib/utils/arenaSlots.js';
 import { countPairMeetings } from '#lib/utils/singleMatch.js';
 import {
   matchSetOmissionReason,
@@ -1342,16 +1343,34 @@ export async function adminUpdateMatchArenas(
 ) {
   const match = await prisma.match.findUnique({
     where: { id: matchId },
-    select: { id: true, games: { select: { id: true } } },
+    select: {
+      id: true,
+      boGames: true,
+      games: { select: { id: true, gameNum: true, arenaId: true } },
+    },
   });
   if (!match) notFound('Match not found');
 
   const validGameIds = new Set(match.games.map((g) => g.id));
 
-  for (const { gameId, arenaId } of arenaAssignments) {
+  for (const { gameId } of arenaAssignments) {
     if (!validGameIds.has(gameId)) {
       badRequest(`Game ${gameId} does not belong to match ${matchId}`);
     }
+  }
+
+  const requested = new Map(arenaAssignments.map((a) => [a.gameId, a.arenaId]));
+  const result = match.games
+    .map((g) => ({
+      gameNum: g.gameNum,
+      arenaId: requested.has(g.id) ? (requested.get(g.id) ?? null) : g.arenaId,
+    }))
+    .sort((a, b) => a.gameNum - b.gameNum);
+  if (hasSplitArena(result, match.boGames)) {
+    badRequest('Every game on an arena must use the same map');
+  }
+
+  for (const { gameId, arenaId } of arenaAssignments) {
     await prisma.game.update({
       where: { id: gameId },
       data: { arenaId: arenaId ?? null },

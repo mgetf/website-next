@@ -17,6 +17,7 @@
   import MarkdownEditor from '#lib/components/markdown/MarkdownEditor.svelte';
   import { toast } from '#lib/state/toast.svelte.js';
   import { formatPlayoffRound, playoffLengthLabel } from '#lib/utils/playoffs.js';
+  import { arenaPosition } from '#lib/utils/arenaSlots.js';
   import { standardTimezoneOptions } from '#lib/utils/timezones.js';
   import Trophy from '~icons/lucide/trophy';
   import Calendar from '~icons/lucide/calendar';
@@ -95,7 +96,7 @@
 
   let editMatchDateTime = $state('');
   let editMatchTimezone = $state('UTC');
-  let editArenas = $state<{ gameId: number; arenaId: string }[]>([]);
+  let editArenas = $state<{ gameIds: number[]; arenaId: string }[]>([]);
   let editScores = $state<{ home: string; away: string }[]>([]);
   let adminEditBoSeriesStr = $state('3');
   let adminResolveDispute = $state(false);
@@ -128,10 +129,14 @@
   });
 
   $effect(() => {
-    editArenas = data.match.games.map((g) => ({
-      gameId: g.id,
-      arenaId: g.arenaId ? String(g.arenaId) : '',
-    }));
+    const blocks: { gameIds: number[]; arenaId: string }[] = [];
+    for (const g of data.match.games) {
+      const { arenaIndex } = arenaPosition(g.gameNum, data.match.boGames);
+      const block = (blocks[arenaIndex] ??= { gameIds: [], arenaId: '' });
+      block.gameIds.push(g.id);
+      if (!block.arenaId && g.arenaId) block.arenaId = String(g.arenaId);
+    }
+    editArenas = blocks.filter(Boolean);
   });
 
   // Games per arena for the admin editor (1 for regular matches)
@@ -203,6 +208,8 @@
   // Score submission state - track scores as user types (indexed by gameNum - 1)
   let gameScores = $state<{ home: number | null; away: number | null }[]>([]);
   let gameArenaIds = $state<string[]>([]);
+  // Playoff only: map chosen per arena when none is assigned yet
+  let blockArenaIds = $state<string[]>([]);
 
   // Playoff series structure.
   // boSeries = number of arenas (maps) in the series.
@@ -1123,9 +1130,20 @@
                     <p class="text-xs text-text-muted uppercase tracking-wide">
                       Arena {group.arenaIndex + 1}
                     </p>
-                    <p class="font-semibold text-text-heading truncate">
-                      {group.arena?.name ?? 'To be determined'}
-                    </p>
+                    {#if group.arena}
+                      <p class="font-semibold text-text-heading truncate">{group.arena.name}</p>
+                    {:else}
+                      <select
+                        aria-label="Map played on arena {group.arenaIndex + 1}"
+                        bind:value={blockArenaIds[group.arenaIndex]}
+                        class="w-full bg-surface-input border border-border-input text-text-heading rounded-md px-2 py-1 text-sm focus:ring-2 focus:ring-primary-500"
+                      >
+                        <option value={undefined}>Which map was played?</option>
+                        {#each data.arenas as arena (arena.id)}
+                          <option value={String(arena.id)}>{arena.name}</option>
+                        {/each}
+                      </select>
+                    {/if}
                   </div>
                   <span class="text-xs text-text-body whitespace-nowrap"
                     >Best of {playoffBoGames}</span
@@ -1197,8 +1215,12 @@
                           />
                         </div>
                       </div>
-                      {#if game.arena}
-                        <input type="hidden" name="arenaId_{slotIndex}" value={game.arena.id} />
+                      {#if group.arena || blockArenaIds[group.arenaIndex]}
+                        <input
+                          type="hidden"
+                          name="arenaId_{slotIndex}"
+                          value={group.arena?.id ?? blockArenaIds[group.arenaIndex]}
+                        />
                       {/if}
                     </div>
                   {/each}
@@ -1339,9 +1361,14 @@
       <DataTable data={playedGames} columns={gameResultsColumns}>
         {#snippet cell(game, col)}
           {#if col.key === 'game'}
-            <span class="font-semibold">Game {game.gameNum}</span>
+            <span class="font-semibold">
+              Game {arenaPosition(game.gameNum, match.boGames).gameInArena}
+            </span>
           {:else if col.key === 'arena'}
-            {game.arena?.name || 'N/A'}
+            {game.arena?.name ||
+              (isMultiArena
+                ? `Arena ${arenaPosition(game.gameNum, match.boGames).arenaIndex + 1}`
+                : 'N/A')}
           {:else if col.key === 'homeScore'}
             <span
               class={(game.homeTeamScore ?? 0) > (game.awayTeamScore ?? 0)
@@ -2001,10 +2028,13 @@
     }}
   >
     {#each editArenas as entry, i}
-      <input type="hidden" name="gameId" value={entry.gameId} />
+      {#each entry.gameIds as gameId (gameId)}
+        <input type="hidden" name="gameId" value={gameId} />
+        <input type="hidden" name="arenaId" value={entry.arenaId} />
+      {/each}
       <FormSelect
-        label="Game {i + 1} Arena"
-        name="arenaId"
+        label={playoffBoGames > 1 ? `Arena ${i + 1} map` : `Game ${i + 1} map`}
+        name="arenaBlock_{i}"
         bind:value={entry.arenaId}
         options={[
           { value: '', label: '— None —' },
@@ -2550,7 +2580,14 @@
               value={gameNum}
               class="w-4 h-4 rounded border-border-input bg-surface-input text-primary-600 focus:ring-primary-500"
             />
-            Game {gameNum}
+            {#if isMultiArena}
+              Arena {arenaPosition(gameNum, match.boGames).arenaIndex + 1}, game {arenaPosition(
+                gameNum,
+                match.boGames,
+              ).gameInArena}
+            {:else}
+              Game {gameNum}
+            {/if}
           </label>
         {/each}
       </div>

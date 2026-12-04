@@ -306,8 +306,8 @@ export async function adminEditSchedule(page: Page, proposedLocal: string): Prom
 export async function adminEditArenas(page: Page, arenaName: string): Promise<void> {
   await page.getByRole('button', { name: 'Edit Arenas' }).click();
   await expect(page.getByText('Edit Match Arenas')).toBeVisible();
-  // First game arena select
-  await selectControlled(page, '#arenaId', { label: arenaName });
+  // First arena's map select
+  await selectControlled(page, '#arenaBlock_0', { label: arenaName });
   await Promise.all([
     page.waitForLoadState('networkidle'),
     page.getByRole('button', { name: 'Save Arenas' }).click(),

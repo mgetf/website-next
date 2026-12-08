@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import type { EliminationBracketData } from '#lib/types/bracket.js';
   import {
     BRACKET_CARD_HEIGHT,
@@ -37,7 +38,10 @@
 
   $effect(() => {
     // Follow the container until the viewer picks a zoom of their own.
-    if (!userZoomed) scale = fitScale();
+    if (userZoomed) return;
+    // Ignore sub-percent changes so a rounding wobble can never start a loop.
+    const next = fitScale();
+    if (Math.abs(next - untrack(() => scale)) > 0.005) scale = next;
   });
 
   function zoomTo(next: number, anchor?: { x: number; y: number }) {
@@ -296,6 +300,10 @@
   .bracket-viewport {
     max-height: min(78vh, 60rem);
     overflow: auto;
+    /* The zoom fits this box's width. A scrollbar that comes and goes would
+       change that width, change the zoom, and bring the scrollbar back: a
+       loop that makes the bracket twitch. Always keep its room. */
+    scrollbar-gutter: stable;
     cursor: grab;
     touch-action: pan-x pan-y;
     overscroll-behavior: contain;

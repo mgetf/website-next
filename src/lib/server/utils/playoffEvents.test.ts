@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   bracketCompleteItems,
+  deadlineStage,
   eliminatedTeamId,
   matchCreatedItems,
+  matchDeadlineItems,
   matchReminderItems,
   reminderStage,
   scoreConfirmedItems,
@@ -223,5 +225,99 @@ describe('matchReminderItems', () => {
     const a = matchReminderItems(match, { startsAt, stage: '1h' }, [alice]);
     const b = matchReminderItems(match, { startsAt: moved, stage: '1h' }, [alice]);
     expect(a[0].dedupeKey).not.toBe(b[0].dedupeKey);
+  });
+});
+
+describe('matchCreatedItems deadline', () => {
+  it('carries the play-by time when the match has one', () => {
+    const playBy = new Date('2026-12-19T23:26:46.978Z');
+    const items = matchCreatedItems({ ...match, bestOf: 3, arenaGames: 3, playBy }, [alice]);
+    for (const item of items) {
+      expect(item.payload).toMatchObject({ playBy: '2026-12-19T23:26:46.978Z' });
+    }
+  });
+
+  it('sends null when there is no deadline', () => {
+    const items = matchCreatedItems({ ...match, bestOf: 3, arenaGames: 3 }, [alice]);
+    expect(items[0].payload).toMatchObject({ playBy: null });
+  });
+});
+
+describe('deadlineStage', () => {
+  const HOUR = 3600 * 1000;
+  const playBy = new Date('2026-12-19T23:00:00.000Z');
+  const at = (hoursBefore: number) => new Date(playBy.getTime() - hoursBefore * HOUR);
+
+  it('says nothing while more than two days are left', () => {
+    expect(deadlineStage(playBy, at(49), null)).toBeNull();
+  });
+
+  it('warns at two days and one day out', () => {
+    expect(deadlineStage(playBy, at(48), null)).toBe('48h');
+    expect(deadlineStage(playBy, at(25), null)).toBe('48h');
+    expect(deadlineStage(playBy, at(24), null)).toBe('24h');
+    expect(deadlineStage(playBy, at(0.5), null)).toBe('24h');
+  });
+
+  it('stays quiet when a start time inside the window is agreed', () => {
+    expect(deadlineStage(playBy, at(30), at(10))).toBeNull();
+    expect(deadlineStage(playBy, at(30), playBy)).toBeNull();
+  });
+
+  it('still warns when the agreed time is after the deadline or already past', () => {
+    expect(deadlineStage(playBy, at(30), new Date(playBy.getTime() + 3 * 24 * HOUR))).toBe('48h');
+    expect(deadlineStage(playBy, at(10), at(20))).toBe('24h');
+  });
+
+  it('reports overdue for one day only', () => {
+    expect(deadlineStage(playBy, playBy, null)).toBe('overdue');
+    expect(deadlineStage(playBy, at(-23), null)).toBe('overdue');
+    expect(deadlineStage(playBy, at(-24), null)).toBeNull();
+    expect(deadlineStage(playBy, at(-80), null)).toBeNull();
+  });
+});
+
+describe('matchDeadlineItems', () => {
+  const playBy = new Date('2026-12-19T23:00:00.000Z');
+
+  it('DMs both rosters before the deadline without touching staff', () => {
+    const items = matchDeadlineItems(match, { playBy, stage: '24h', startsAt: null }, [alice, bob]);
+    expect(items.map((item) => item.dedupeKey)).toEqual([
+      'playoff.match_deadline:42:24h:2026-12-19T23:00:00.000Z:dm:d-alice',
+      'playoff.match_deadline:42:24h:2026-12-19T23:00:00.000Z:dm:d-bob',
+    ]);
+    expect(items[0]).toMatchObject({ kind: 'playoff.match_deadline' });
+    expect(items[0].payload).toMatchObject({
+      playBy: '2026-12-19T23:00:00.000Z',
+      stage: '24h',
+      recipientSide: 'home',
+      startsAt: null,
+    });
+    expect(items[1].payload).toMatchObject({ recipientSide: 'away' });
+    expect(items[0].payload).not.toHaveProperty('fallbackChannel');
+  });
+
+  it('also tells the staff channel once the match is overdue', () => {
+    const items = matchDeadlineItems(
+      { ...match, channels: { playoffs: '1111', staff: '2222' } },
+      { playBy, stage: 'overdue', startsAt: new Date('2026-12-22T17:00:00.000Z') },
+      [alice],
+    );
+    const staff = items.find((item) => item.dedupeKey.endsWith(':channel:staff'));
+    expect(staff?.payload).toMatchObject({
+      target: { type: 'channel', channel: 'staff', channelId: '2222' },
+      recipientSide: null,
+      startsAt: '2026-12-22T17:00:00.000Z',
+    });
+  });
+
+  it('keys by deadline, so an extension starts the reminders over', () => {
+    const first = matchDeadlineItems(match, { playBy, stage: '24h', startsAt: null }, [alice]);
+    const extended = matchDeadlineItems(
+      match,
+      { playBy: new Date(playBy.getTime() + 24 * 3600 * 1000), stage: '24h', startsAt: null },
+      [alice],
+    );
+    expect(first[0].dedupeKey).not.toBe(extended[0].dedupeKey);
   });
 });

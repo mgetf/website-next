@@ -919,6 +919,12 @@ model Match {
   status        MatchStatus @default(UNPLAYED)
   submittedBy   String?     @map("submitted_by")
   submittedAt   DateTime?   @map("submitted_at")
+  // When the match was created. Null for rows older than this column whose
+  // creation could not be traced (see the 20261227000000 migration).
+  createdAt     DateTime?   @default(now()) @map("created_at")
+  // Playoff matches only: the end of the window to play it (rulebook 6.6.1,
+  // five days from creation). Staff can move it. Null means no deadline.
+  playBy        DateTime?   @map("play_by")
 
   // Mod-approved forfeit handling. ticketRef links the decision to its source:
   // a ticket number (e.g. "closed-0856"), ticket log channel id, or transcript URL.
@@ -946,6 +952,7 @@ model Match {
   playoffSlot  PlayoffSlot?
   scoreSubmissions MatchScoreSubmission[]
 
+  @@index([playBy])
   @@map("matches")
 }
 

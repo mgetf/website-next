@@ -2,6 +2,7 @@ import {
   OUTBOX_KINDS,
   type BracketCompletePayload,
   type MatchCreatedPayload,
+  type MatchDeadlinePayload,
   type MatchReminderPayload,
   type OutboxChannel,
   type OutboxChannelIds,
@@ -106,11 +107,16 @@ function matchFields(match: Match) {
 }
 
 export function matchCreatedItems(
-  match: Match & { bestOf: number; arenaGames: number },
+  match: Match & { bestOf: number; arenaGames: number; playBy?: Date | null },
   recipients: PlayoffRecipient[],
 ): OutboxItem[] {
   const key = `playoff.match_created:${match.id}`;
-  const body = { ...matchFields(match), bestOf: match.bestOf, arenaGames: match.arenaGames };
+  const body = {
+    ...matchFields(match),
+    bestOf: match.bestOf,
+    arenaGames: match.arenaGames,
+    playBy: match.playBy ? match.playBy.toISOString() : null,
+  };
   return [
     ...dmItems(
       OUTBOX_KINDS.matchCreated,
@@ -326,4 +332,81 @@ export function matchReminderItems(
     NO_CHANNELS,
     false,
   );
+}
+
+/**
+ * Which deadline message a playoff match is due for, if any.
+ * Before the deadline: "48h" inside the last two days and "24h" inside the
+ * last day, unless the teams agreed a start time that is still ahead and
+ * inside the window. After it: "overdue" for one day, so a match that has been
+ * overdue for longer (or a deadline set in the past) does not page staff again.
+ */
+export function deadlineStage(
+  playBy: Date,
+  now: Date,
+  startsAt: Date | null,
+): MatchDeadlinePayload['stage'] | null {
+  const untilDeadline = playBy.getTime() - now.getTime();
+  if (untilDeadline <= 0) {
+    return untilDeadline > -24 * HOUR_MS ? 'overdue' : null;
+  }
+  const scheduledInTime =
+    startsAt != null &&
+    startsAt.getTime() > now.getTime() &&
+    startsAt.getTime() <= playBy.getTime();
+  if (scheduledInTime) return null;
+  if (untilDeadline <= 24 * HOUR_MS) return '24h';
+  if (untilDeadline <= 48 * HOUR_MS) return '48h';
+  return null;
+}
+
+/**
+ * Deadline messages for one playoff match. Both rosters get a DM at every
+ * stage; the staff channel also hears when the match goes overdue. Keyed by
+ * stage and deadline, so moving the deadline starts the reminders over and an
+ * unchanged one never repeats.
+ */
+export function matchDeadlineItems(
+  match: Match,
+  deadline: {
+    playBy: Date;
+    stage: MatchDeadlinePayload['stage'];
+    startsAt: Date | null;
+  },
+  recipients: PlayoffRecipient[],
+): OutboxItem[] {
+  const key = `playoff.match_deadline:${match.id}:${deadline.stage}:${deadline.playBy.toISOString()}`;
+  const body = {
+    ...matchFields(match),
+    playBy: deadline.playBy.toISOString(),
+    stage: deadline.stage,
+    startsAt: deadline.startsAt ? deadline.startsAt.toISOString() : null,
+  };
+  const items = dmItems(
+    OUTBOX_KINDS.matchDeadline,
+    key,
+    recipients,
+    (recipient) =>
+      ({
+        ...body,
+        recipientSide: (recipient.teamId === match.home.id ? 'home' : 'away') as 'home' | 'away',
+      }) satisfies Omit<MatchDeadlinePayload, 'target' | 'fallbackChannel'>,
+    match.channels,
+    false,
+  );
+  if (deadline.stage === 'overdue') {
+    items.push(
+      channelItem<typeof OUTBOX_KINDS.matchDeadline>(
+        OUTBOX_KINDS.matchDeadline,
+        key,
+        'staff',
+        { ...body, recipientSide: null } satisfies Omit<
+          MatchDeadlinePayload,
+          'target' | 'fallbackChannel'
+        >,
+        match.channels,
+      ),
+    );
+  }
+  return items;
 }

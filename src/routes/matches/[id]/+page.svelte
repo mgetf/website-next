@@ -24,6 +24,7 @@
   import CircleCheck from '~icons/lucide/circle-check';
   import TriangleAlert from '~icons/lucide/triangle-alert';
   import Map from '~icons/lucide/map';
+  import Hourglass from '~icons/lucide/hourglass';
 
   let { data, form }: { data: PageData; form: ActionData } = $props();
 
@@ -60,6 +61,13 @@
   ];
 
   let showAdminEditSchedule = $state(false);
+  let showAdminDeadline = $state(false);
+  let isSettingDeadline = $state(false);
+  let deadlineMode = $state<'extend24' | 'extend48' | 'custom' | 'reset' | 'clear'>('extend24');
+  let deadlineCustom = $state('');
+  let deadlineTimezone = $state('UTC');
+  let deadlineNote = $state('');
+  let deadlineLocalStr = $state<string | null>(null);
   let showAdminEditArenas = $state(false);
   let showAdminConfirmDelete = $state(false);
   let showAdminConfirmReset = $state(false);
@@ -199,6 +207,49 @@
       localTimeStr = null;
     }
   });
+
+  // Times are rendered in UTC on the server; the visitor's own clock is filled in here.
+  $effect(() => {
+    deadlineLocalStr = data.deadline
+      ? new Date(data.deadline.playBy).toLocaleString('en-US', {
+          month: 'short',
+          day: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+          timeZoneName: 'short',
+          hour12: true,
+        })
+      : null;
+  });
+
+  function formatUtc(iso: string): string {
+    return (
+      new Date(iso).toLocaleString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        timeZone: 'UTC',
+        hour12: true,
+      }) + ' UTC'
+    );
+  }
+
+  const deadlineTone = $derived(
+    data.deadline?.state === 'overdue'
+      ? 'border-danger-500/40 bg-danger-500/10'
+      : data.deadline?.state === 'soon'
+        ? 'border-warning-500/40 bg-warning-500/10'
+        : 'border-info-500/30 bg-info-500/10',
+  );
+  const deadlineInk = $derived(
+    data.deadline?.state === 'overdue'
+      ? 'text-danger-ink'
+      : data.deadline?.state === 'soon'
+        ? 'text-warning-ink'
+        : 'text-info-ink',
+  );
 
   // Demo upload state
   let selectedDemoFiles = $state<File[]>([]);
@@ -879,6 +930,49 @@
       {/if}
     </div>
 
+    <!-- Playoff play-by deadline (rulebook 6.6.1) -->
+    {#if data.deadline}
+      {@const dl = data.deadline}
+      <div class="mt-6 rounded-lg border p-4 {deadlineTone}" data-testid="match-deadline">
+        <div class="flex items-start gap-3">
+          <div
+            class="w-10 h-10 rounded-full bg-surface-card/60 flex items-center justify-center flex-shrink-0"
+          >
+            <Hourglass class="size-5 {deadlineInk}" />
+          </div>
+          <div class="flex-1">
+            <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+              <p class="text-xs text-text-body uppercase tracking-wide">Play by</p>
+              <p class="text-sm font-semibold {deadlineInk}">{dl.label}</p>
+            </div>
+            <p class="text-text-heading font-semibold leading-tight">{formatUtc(dl.playBy)}</p>
+            {#if deadlineLocalStr}
+              <p class="text-xs text-text-muted leading-tight">Your time: {deadlineLocalStr}</p>
+            {/if}
+            <p class="mt-2 text-sm text-text-body">
+              {#if dl.state === 'overdue'}
+                The deadline to play this match has passed. Staff decide what happens next; if you
+                have agreed a time, tell an admin.
+              {:else}
+                Playoff matches have {dl.windowDays} days from when they are created to be played. Agree
+                a time before the deadline, or ask staff for an extension.
+              {/if}
+            </p>
+            {#if dl.scheduledAfterDeadline}
+              <p class="mt-2 text-sm font-medium text-warning-ink">
+                The scheduled time is after this deadline. Play earlier or ask staff to extend it.
+              </p>
+            {/if}
+            {#if data.createdAt}
+              <p class="mt-2 text-xs text-text-muted">Match created {formatUtc(data.createdAt)}</p>
+            {/if}
+          </div>
+        </div>
+      </div>
+    {:else if data.createdAt}
+      <p class="mt-4 text-xs text-text-muted">Match created {formatUtc(data.createdAt)}</p>
+    {/if}
+
     <!-- Arena Cards -->
     {#if matchArenas().length > 0}
       <div class="mt-6">
@@ -918,6 +1012,11 @@
           <Button variant="secondary" size="sm" onclick={() => (showAdminEditArenas = true)}>
             Edit Arenas
           </Button>
+          {#if data.playoffLabel && isUnplayed}
+            <Button variant="secondary" size="sm" onclick={() => (showAdminDeadline = true)}>
+              Deadline
+            </Button>
+          {/if}
           <Button variant="secondary" size="sm" onclick={openAdminEditScores}>Edit Scores</Button>
           {#if !isUnplayed}
             <Button variant="secondary" size="sm" onclick={() => (showAdminConfirmReset = true)}>
@@ -1778,6 +1877,13 @@
               options={standardTimezones}
               required
             />
+            {#if data.deadline}
+              <p class="mb-3 text-sm text-text-body">
+                Play by <strong class="text-text-heading">{formatUtc(data.deadline.playBy)}</strong
+                >{#if deadlineLocalStr}&nbsp;({deadlineLocalStr}){/if}. A time after that needs a
+                staff extension.
+              </p>
+            {/if}
             <Button type="submit" variant="primary" size="sm">Send Request</Button>
           </form>
         </div>
@@ -1997,6 +2103,113 @@
       </Button>
       <Button type="submit" variant="primary" disabled={isEditingSchedule}>
         {isEditingSchedule ? 'Saving...' : 'Save Schedule'}
+      </Button>
+    </div>
+  </form>
+</Dialog>
+
+<!-- Admin: Play-by Deadline Dialog -->
+<Dialog
+  open={showAdminDeadline}
+  title="Play-by Deadline"
+  onClose={() => (showAdminDeadline = false)}
+>
+  <form
+    method="POST"
+    action="?/adminSetDeadline"
+    use:enhance={() => {
+      isSettingDeadline = true;
+      return async ({ result, update }) => {
+        isSettingDeadline = false;
+        if (result.type === 'success') {
+          showAdminDeadline = false;
+          deadlineNote = '';
+          toast.success((result.data as { message?: string } | undefined)?.message ?? 'Saved');
+        } else if (result.type === 'failure') {
+          const d = result.data as { error?: string } | undefined;
+          toast.error(d?.error || 'Failed to update deadline');
+        }
+        await update();
+      };
+    }}
+  >
+    <p class="text-sm text-text-body mb-4">
+      {#if data.deadline}
+        Current deadline: <strong class="text-text-heading"
+          >{formatUtc(data.deadline.playBy)}</strong
+        >
+        ({data.deadline.label}).
+      {:else}
+        This match has no deadline.
+      {/if}
+      {#if data.createdAt}
+        Created {formatUtc(data.createdAt)}.
+      {/if}
+    </p>
+    <fieldset class="mb-4 space-y-2">
+      <legend class="block text-sm font-medium text-text-label mb-2">Change</legend>
+      {#each [{ value: 'extend24', label: 'Give 24 more hours' }, { value: 'extend48', label: 'Give 48 more hours' }, { value: 'custom', label: 'Set an exact time' }, { value: 'reset', label: 'Reset to 5 days from creation', disabled: !data.createdAt }, { value: 'clear', label: 'Remove the deadline' }] as option}
+        <label class="flex items-center gap-2 text-sm text-text-body">
+          <input
+            type="radio"
+            name="mode"
+            value={option.value}
+            bind:group={deadlineMode}
+            disabled={option.disabled}
+          />
+          {option.label}
+        </label>
+      {/each}
+      <p class="text-xs text-text-muted">
+        Extra hours are added to the current deadline, or to now if it has already passed.
+      </p>
+    </fieldset>
+    {#if deadlineMode === 'custom'}
+      <div class="mb-4">
+        <label for="adminPlayBy" class="block text-sm font-medium text-text-label mb-2">
+          New deadline <span class="text-text-muted text-xs">(in the timezone below)</span>
+        </label>
+        <input
+          id="adminPlayBy"
+          type="datetime-local"
+          name="playBy"
+          bind:value={deadlineCustom}
+          required
+          class="w-full px-4 py-3 bg-surface-input border border-border-input rounded-lg text-text-heading focus:outline-none focus:ring-2 focus:ring-primary-500 transition-colors"
+        />
+      </div>
+      <FormSelect
+        label="Timezone"
+        name="timezone"
+        bind:value={deadlineTimezone}
+        options={TIMEZONES}
+        required
+      />
+    {/if}
+    <div class="mb-4">
+      <label for="adminDeadlineNote" class="block text-sm font-medium text-text-label mb-2">
+        Reason <span class="text-text-muted text-xs">(optional, shown in the match log)</span>
+      </label>
+      <input
+        id="adminDeadlineNote"
+        type="text"
+        name="note"
+        maxlength="500"
+        bind:value={deadlineNote}
+        class="w-full px-4 py-3 bg-surface-input border border-border-input rounded-lg text-text-heading focus:outline-none focus:ring-2 focus:ring-primary-500 transition-colors"
+      />
+    </div>
+    <div class="flex justify-end gap-3">
+      <Button
+        type="button"
+        variant="secondary"
+        onclick={() => (showAdminDeadline = false)}
+        disabled={isSettingDeadline}
+      >
+        Cancel
+      </Button>
+      <Button type="submit" variant="primary" disabled={isSettingDeadline}>
+        {isSettingDeadline ? 'Saving...' : 'Save Deadline'}
       </Button>
     </div>
   </form>

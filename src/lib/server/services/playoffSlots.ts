@@ -16,6 +16,7 @@ import {
 import { planPlayoffPodium } from '#lib/server/utils/playoffPodium.js';
 import { saveDivisionPlayoffPlacements } from '#lib/server/services/playoffPlacements.js';
 import { createNotificationForRoster } from '#lib/server/services/notifications.js';
+import { playoffPlayBy } from '#lib/utils/playoffDeadline.js';
 import {
   BracketSection,
   MatchStatus,
@@ -673,6 +674,7 @@ export async function insertPlayoffMatch(
     mapBanPoolId: number | null;
   },
 ) {
+  const now = new Date();
   const match = await tx.match.create({
     data: {
       homeTeamId: input.homeTeamId,
@@ -685,6 +687,8 @@ export async function insertPlayoffMatch(
       boSeries: input.boSeries,
       boGames: input.boGames,
       status: MatchStatus.UNPLAYED,
+      createdAt: now,
+      playBy: playoffPlayBy(now),
     },
   });
   const totalGames = input.boSeries * input.boGames;
@@ -738,6 +742,14 @@ export async function matchCreatedOutbox(
     tx,
     input.matches.flatMap((match) => [match.homeTeamId, match.awayTeamId]),
   );
+  const deadlines = new Map(
+    (
+      await tx.match.findMany({
+        where: { id: { in: input.matches.map((match) => match.id) } },
+        select: { id: true, playBy: true },
+      })
+    ).map((row) => [row.id, row.playBy]),
+  );
   const recipients = await discordRecipients(
     tx,
     input.matches.flatMap((match) => [match.homeTeamId, match.awayTeamId]),
@@ -755,6 +767,7 @@ export async function matchCreatedOutbox(
         channels: input.channels,
         bestOf: input.bestOf,
         arenaGames: input.arenaGames,
+        playBy: deadlines.get(match.id) ?? null,
       },
       recipients.filter(
         (recipient) =>

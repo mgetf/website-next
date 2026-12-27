@@ -44,6 +44,8 @@ export type MatchCreatedPayload = Base &
   MatchFields & {
     bestOf: number;
     arenaGames: number;
+    /** ISO time the match has to be played by, when it has a deadline. */
+    playBy?: string | null;
     /** Which side the recipient plays on; null for channel posts. */
     recipientSide: 'home' | 'away' | null;
   };
@@ -91,8 +93,26 @@ export type MatchReminderPayload = Base &
     recipientSide: 'home' | 'away';
   };
 
+/**
+ * A playoff match's play-by deadline is close or has passed. DMs go to both
+ * rosters before the deadline when no start time inside it is agreed. The
+ * staff channel hears once, right after an unplayed match goes overdue.
+ */
+export type MatchDeadlinePayload = Base &
+  MatchFields & {
+    /** ISO time the match has to be played by. */
+    playBy: string;
+    /** About two days left, about one day left, or just passed. */
+    stage: '48h' | '24h' | 'overdue';
+    /** Which side the recipient plays on; null for the staff channel post. */
+    recipientSide: 'home' | 'away' | null;
+    /** ISO start time the teams agreed, when there is one. */
+    startsAt: string | null;
+  };
+
 export const OUTBOX_KINDS = {
   matchReminder: 'match.reminder',
+  matchDeadline: 'playoff.match_deadline',
   matchCreated: 'playoff.match_created',
   scoreSubmitted: 'playoff.score_submitted',
   scoreConfirmed: 'playoff.score_confirmed',
@@ -105,6 +125,7 @@ export type OutboxKind = (typeof OUTBOX_KINDS)[keyof typeof OUTBOX_KINDS];
 
 export type OutboxPayloadByKind = {
   'match.reminder': MatchReminderPayload;
+  'playoff.match_deadline': MatchDeadlinePayload;
   'playoff.match_created': MatchCreatedPayload;
   'playoff.score_submitted': ScoreSubmittedPayload;
   'playoff.score_confirmed': ScoreConfirmedPayload;

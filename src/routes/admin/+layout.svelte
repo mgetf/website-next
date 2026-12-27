@@ -50,6 +50,7 @@
       | '/admin/placement'
       | '/admin/matches'
       | '/admin/disputes'
+      | '/admin/deadlines'
       | '/admin/brackets'
       | '/admin/demos'
       | '/admin/tournaments'
@@ -87,6 +88,7 @@
         { name: 'Placement', path: '/admin/placement', icon: Columns3, adminOnly: false },
         { name: 'Matches', path: '/admin/matches', icon: Swords, adminOnly: false },
         { name: 'Disputes', path: '/admin/disputes', icon: Gavel, adminOnly: false },
+        { name: 'Deadlines', path: '/admin/deadlines', icon: Hourglass, adminOnly: false },
         { name: 'Bracket health', path: '/admin/brackets', icon: Network, adminOnly: false },
         { name: 'Demos', path: '/admin/demos', icon: Video, adminOnly: false },
         { name: 'Tournaments', path: '/admin/tournaments', icon: Medal, adminOnly: true },

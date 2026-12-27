@@ -176,29 +176,14 @@ function buildDoubleElim(seeds: PlayoffSeed[]): PlayoffSlotDraft[] {
     if (round % 2 === 0) losersCount /= 2;
   }
 
-  // Loser arrivals must alternate arms so teams do not rematch the same
-  // opponents in the losers bracket. A winners slot at position `position`
-  // drops into the mirrored slot of the target losers round.
-  const losersRoundCount = (round: number): number => {
-    const count = slots.filter((slot) => slot.section === 'LOSERS' && slot.round === round).length;
-    return Math.max(count, 1);
-  };
-
   for (let round = 1; round <= winnersRounds; round++) {
     const count = size / 2 ** round;
     for (let position = 1; position <= count; position++) {
       const source = slots.find((slot) => slot.key === slotKey('WINNERS', round, position));
       if (!source) continue;
-      if (round === 1) {
-        const peer = losersRoundCount(round) + 1 - Math.ceil(position / 2);
-        source.loserNextKey = slotKey('LOSERS', 1, peer);
-        source.loserNextSide = sideForPosition(position);
-      } else {
-        const losersRound = 2 * (round - 1);
-        const destinationCount = losersRoundCount(losersRound);
-        source.loserNextKey = slotKey('LOSERS', losersRound, destinationCount + 1 - position);
-        source.loserNextSide = 2;
-      }
+      const drop = loserDrop(round, position, count);
+      source.loserNextKey = slotKey('LOSERS', drop.round, drop.position);
+      source.loserNextSide = drop.side;
     }
   }
 
@@ -223,6 +208,30 @@ function buildDoubleElim(seeds: PlayoffSeed[]): PlayoffSlotDraft[] {
   });
 
   return slots;
+}
+
+/**
+ * Where the loser of a winners-bracket slot goes.
+ *
+ * Round 1 losers pair up in order. A team that wins winners slot `p` and loses
+ * later at position `q` of a later round got there through `q`, so everyone it
+ * has beaten is in the losers branch numbered `q`. It therefore drops into the
+ * sibling branch (1<->2, 3<->4, ...), where none of them can be. Mirroring the
+ * round 1 drops as well would cancel this out and recreate the rematches.
+ *
+ * The winners final has only one place to drop to, so a rematch there cannot be
+ * avoided.
+ */
+function loserDrop(round: number, position: number, matchesInRound: number) {
+  if (round === 1) {
+    return { round: 1, position: Math.ceil(position / 2), side: sideForPosition(position) };
+  }
+  const sibling = position % 2 === 1 ? position + 1 : position - 1;
+  return {
+    round: 2 * (round - 1),
+    position: matchesInRound === 1 ? 1 : sibling,
+    side: 2 as const,
+  };
 }
 
 function advanceByes(slots: PlayoffSlotDraft[]) {

@@ -58,6 +58,13 @@ import { buildPageSeo } from '#lib/utils/seo.js';
 import { formatPlayoffRound } from '#lib/utils/playoffs.js';
 import { getPlayoffMatchLabel } from '#lib/server/services/playoffSlots.js';
 import { previewPlayoffUndo } from '#lib/server/services/playoffRepair.js';
+import { setPlayoffDeadline } from '#lib/server/services/playoffDeadlines.js';
+import {
+  PLAYOFF_PLAY_WINDOW_DAYS,
+  isAfterPlayBy,
+  playoffDeadlineStatus,
+  playoffPlayBy,
+} from '#lib/utils/playoffDeadline.js';
 import { writeFile, mkdir } from 'fs/promises';
 import { join } from 'path';
 import { tmpdir } from 'os';
@@ -140,6 +147,18 @@ const forfeitSchema = z.object({
   winnerTeamId: z.coerce.number().int().positive('Winner team is required'),
   ticketRef: z.string().max(255).optional().default(''),
   reason: z.string().max(5000).optional().default(''),
+});
+
+// Staff: move a playoff match's play-by deadline.
+//   extend24 / extend48: add to the current deadline, or to now if it passed
+//   custom: an exact local date/time in `timezone`
+//   reset: back to five days from when the match was created
+//   clear: no deadline
+const adminSetDeadlineSchema = z.object({
+  mode: z.enum(['extend24', 'extend48', 'custom', 'reset', 'clear']),
+  playBy: z.string().optional().default(''),
+  timezone: z.string().optional().default('UTC'),
+  note: z.string().max(500).optional().default(''),
 });
 
 const mutualForfeitSchema = z.object({
@@ -298,6 +317,17 @@ export const load: PageServerLoad = async ({ params, locals, url }) => {
     .filter(Boolean)
     .join(' · ');
 
+  const now = new Date();
+  const deadline =
+    match.playBy && match.status === MatchStatus.UNPLAYED
+      ? {
+          playBy: match.playBy.toISOString(),
+          ...playoffDeadlineStatus(match.playBy, now),
+          scheduledAfterDeadline: isAfterPlayBy(match.matchDateTime, match.playBy),
+          windowDays: PLAYOFF_PLAY_WINDOW_DAYS,
+        }
+      : null;
+
   const pendingScore = await loadPendingScore(match, permissions);
   // Staff see which later bracket matches a change to this result would cancel.
   const playoffUndo =
@@ -306,6 +336,8 @@ export const load: PageServerLoad = async ({ params, locals, url }) => {
   return {
     pendingScore,
     playoffUndo,
+    deadline,
+    createdAt: match.createdAt?.toISOString() ?? null,
     seo: buildPageSeo(url.origin, {
       title: `${homeName} vs ${awayName} | MGE.tf`,
       description: matchSeoDescription || `${homeName} vs ${awayName} on MGE.tf`,
@@ -1093,6 +1125,92 @@ export const actions: Actions = {
       return { success: true, message: 'Schedule updated successfully' };
     } catch (err) {
       return fail(500, { error: getErrorMessage(err, 'Failed to update schedule') });
+    }
+  },
+
+  /**
+   * Staff: move, reset or clear the play-by deadline of a playoff match.
+   */
+  adminSetDeadline: async ({ params, request, locals, getClientAddress }) => {
+    requireAuth(locals.user);
+    const matchId = parseInt(params.id);
+
+    const match = await getMatchDetails(matchId);
+    const permissions = canUserManageMatch(locals.user, match);
+    if (!permissions.isAdmin) {
+      return fail(403, { error: 'Admin access required' });
+    }
+
+    const formData = await request.formData();
+    const validation = validateForm(formData, adminSetDeadlineSchema);
+    if (!validation.success) {
+      return validationError(validation.errors, 'Invalid form data');
+    }
+    const { mode, playBy, timezone, note } = validation.data;
+
+    const now = new Date();
+    let next: Date | null;
+    if (mode === 'clear') {
+      next = null;
+    } else if (mode === 'reset') {
+      if (!match.createdAt) {
+        return fail(400, { error: 'This match has no recorded creation time to count from' });
+      }
+      next = playoffPlayBy(match.createdAt);
+    } else if (mode === 'custom') {
+      if (!playBy) return fail(400, { error: 'Pick the new deadline' });
+      try {
+        next = localDatetimeToUtc(playBy, timezone || 'UTC');
+      } catch {
+        return fail(400, { error: 'Invalid date/time value' });
+      }
+    } else {
+      const hours = mode === 'extend24' ? 24 : 48;
+      const base = Math.max(match.playBy?.getTime() ?? now.getTime(), now.getTime());
+      next = new Date(base + hours * 3600 * 1000);
+    }
+
+    try {
+      const { previous } = await setPlayoffDeadline(matchId, next, now);
+
+      const roleLabel = locals.user.permissionLevel === 'ADMIN' ? 'Admin' : 'Moderator';
+      const when = next
+        ? `${formatRescheduleDateTime(next.toISOString(), 'UTC') ?? next.toISOString()}`
+        : null;
+      const reason = note.trim() ? ` Reason: ${note.trim()}` : '';
+      await createAdminActionComm(
+        matchId,
+        locals.user.steamId,
+        when
+          ? `${roleLabel} ${locals.user.steamUsername} set the play-by deadline to ${when}.${reason}`
+          : `${roleLabel} ${locals.user.steamUsername} removed the play-by deadline.${reason}`,
+      );
+
+      await logAudit({
+        actorId: locals.user.steamId,
+        actorRole: locals.user.permissionLevel,
+        category: AuditCategory.MATCH,
+        action: AuditAction.MATCH_DEADLINE_UPDATED,
+        targetType: 'Match',
+        targetId: String(matchId),
+        metadata: {
+          mode,
+          previousPlayBy: previous?.toISOString() ?? null,
+          playBy: next?.toISOString() ?? null,
+          note: note.trim() || null,
+        },
+        ipAddress: getClientAddress(),
+      });
+
+      return {
+        success: true,
+        message: next ? 'Deadline updated' : 'Deadline removed',
+      };
+    } catch (err) {
+      if (isHttpError(err)) {
+        return fail(err.status, { error: getErrorMessage(err, 'Failed to update deadline') });
+      }
+      return fail(500, { error: getErrorMessage(err, 'Failed to update deadline') });
     }
   },
 
